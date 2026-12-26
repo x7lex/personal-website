@@ -4,12 +4,12 @@
 use crate::content::Language;
 
 /// Shown above the language bar
-pub const LANGUAGES_CAPTION: &str = "languages · 7 public repos · 19 stars";
+pub const LANGUAGES_CAPTION: &str = "languages · 6 public repos · 19 stars";
 
 pub const LANGUAGES: &[Language] = &[
-    Language { name: "Python", share: 68.9, color: "#e8c547" },
-    Language { name: "Rust", share: 15.8, color: "#dea584" },
-    Language { name: "TypeScript", share: 7.3, color: "#5a9be6" },
-    Language { name: "CSS", share: 7.2, color: "#a77bdc" },
-    Language { name: "Other", share: 0.8, color: "#6b7280" },
+    Language { name: "Python", share: 43.5, color: "#e8c547" },
+    Language { name: "Rust", share: 36.9, color: "#dea584" },
+    Language { name: "CSS", share: 8.5, color: "#a77bdc" },
+    Language { name: "TypeScript", share: 7.4, color: "#5a9be6" },
+    Language { name: "Other", share: 3.7, color: "#6b7280" },
 ];

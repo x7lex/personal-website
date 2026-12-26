@@ -43,8 +43,9 @@ and takes the surrounding text colour. Add one, then reference it by name in
 ## Language breakdown
 
 `.github/workflows/languages.yml` runs every Monday (or by hand from the
-Actions tab). It sums GitHub's per-language byte counts over the public,
-non-fork, non-archived repos on x7lex, counts the stars on all public repos
+Actions tab). It clones the public, non-fork, non-archived repos on x7lex and
+sums the bytes per language of the lines `git blame` traces to x7lex's own
+commits (other contributors' code is left out), counts the stars on all public repos
 (like the shields.io badge), rewrites `src/languages.rs`, and commits it if
 anything changed. Colours, the number of languages shown and excluded
 repos are at the top of `scripts/update_languages.py`.

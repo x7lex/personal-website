@@ -2,21 +2,25 @@
 """Rewrite src/languages.rs with the language breakdown and star count of a GitHub
 user's repos.
 
-Sums the bytes per language (GitHub's own count, from /repos/{repo}/languages)
-over the user's public repos, leaving out forks, archived repos and anything in
-EXCLUDE. The top languages get their own bar segment; the rest become "Other".
+Clones the user's public repos (leaving out forks, archived repos and anything in
+EXCLUDE) and sums the bytes per language of the lines that git blame traces to the
+user's own commits. Code by other contributors is not counted. The top languages get their own bar segment; the rest become "Other".
 
 Run by .github/workflows/languages.yml every week. To run it by hand:
 
     GITHUB_TOKEN=... python3 scripts/update_languages.py
 
-Standard library only, so the workflow needs no installs.
+Needs git; otherwise standard library only, so the workflow needs no installs.
 """
 
 import json
 import os
+import subprocess
 import sys
+import tempfile
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 USER = "x7lex"
@@ -40,6 +44,36 @@ COLORS = {
 }
 FALLBACK = "#6b7280"
 
+# Files that count, by extension (or by full name). Anything else is ignored
+EXTENSIONS = {
+    ".py": "Python",
+    ".rs": "Rust",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".mts": "TypeScript",
+    ".cts": "TypeScript",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".mjs": "JavaScript",
+    ".cjs": "JavaScript",
+    ".css": "CSS",
+    ".html": "HTML",
+    ".java": "Java",
+    ".sh": "Shell",
+    ".go": "Go",
+    ".c": "C",
+    ".h": "C",
+    ".cpp": "C++",
+    ".cc": "C++",
+    ".hpp": "C++",
+    ".lua": "Lua",
+    ".nix": "Nix",
+    ".bat": "Batchfile",
+    "Dockerfile": "Dockerfile",
+}
+# Third-party or generated code, skipped wherever these folders appear
+SKIP_DIRS = {"node_modules", "vendor", "third_party", "dist", "build", "target", ".next"}
+
 OUT = Path(__file__).resolve().parent.parent / "src" / "languages.rs"
 
 
@@ -54,6 +88,66 @@ def get(path):
         return json.load(res)
 
 
+def git(*args):
+    return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+
+def my_commits(repo):
+    """SHAs of the commits GitHub attributes to USER, whatever name or email they used."""
+    shas = set()
+    page = 1
+    while True:
+        batch = get(f"repos/{repo}/commits?author={USER}&per_page=100&page={page}")
+        shas.update(c["sha"] for c in batch)
+        if len(batch) < 100:
+            return shas
+        page += 1
+
+
+def source_files(clone):
+    """(path, language) for each source file at HEAD."""
+    for entry in git("-C", clone, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
+        if not entry.startswith(b"100"):  # Regular files only: no symlinks or submodules
+            continue
+        path = Path(os.fsdecode(entry.split(b"\t", 1)[1]))
+        lang = EXTENSIONS.get(path.suffix.lower()) or EXTENSIONS.get(path.name)
+        if lang and not SKIP_DIRS.intersection(path.parts):
+            yield str(path), lang
+
+
+def my_bytes(clone, path, shas):
+    """Bytes of the file whose lines were last changed by one of the commits in shas."""
+    size = 0
+    mine = False
+    header = True
+    # Per line: a "<sha> ..." header, some metadata, then the line itself after a tab
+    for row in git("-C", clone, "blame", "-w", "--line-porcelain", "HEAD", "--", path).split(b"\n"):
+        if header:
+            mine = row[:40].decode() in shas
+            header = False
+        elif row.startswith(b"\t"):
+            if mine:
+                size += len(row)  # The tab stands in for the newline
+            header = True
+    return size
+
+
+def measure(repo):
+    """Bytes per language that USER committed to the repo."""
+    shas = my_commits(repo)
+    totals = {}
+    if not shas:
+        return totals
+    with tempfile.TemporaryDirectory() as clone:
+        git("clone", "--quiet", "--no-checkout", f"https://github.com/{repo}.git", clone)
+        files = list(source_files(clone))
+        with ThreadPoolExecutor(4) as pool:
+            sizes = pool.map(lambda f: my_bytes(clone, f[0], shas), files)
+            for (_, lang), size in zip(files, sizes):
+                totals[lang] = totals.get(lang, 0) + size
+    return totals
+
+
 def fetch():
     """Bytes per language, the number of repos measured, and total stars."""
     owned = [r for r in get(f"users/{USER}/repos?type=owner&per_page=100") if not r["private"]]
@@ -61,10 +155,19 @@ def fetch():
     stars = sum(r["stargazers_count"] for r in owned)
     repos = [r for r in owned if not (r["fork"] or r["archived"] or r["name"] in EXCLUDE)]
     totals = {}
+    measured = 0
     for r in repos:
-        for lang, size in get(f"repos/{r['full_name']}/languages").items():
+        try:
+            languages = measure(r["full_name"])
+        except urllib.error.HTTPError as e:
+            if e.code != 451:
+                raise
+            print(f"Skipping {r['full_name']}: blocked by GitHub (HTTP 451)", file=sys.stderr)
+            continue
+        measured += 1
+        for lang, size in languages.items():
             totals[lang] = totals.get(lang, 0) + size
-    return totals, len(repos), stars
+    return totals, measured, stars
 
 
 def shares(totals):
